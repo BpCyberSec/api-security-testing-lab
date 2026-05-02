@@ -1,0 +1,140 @@
+{
+  "target": {
+    "name": "DVAPI - Damn Vulnerable API",
+    "base_url": "http://localhost:8080",
+    "version": "1.0",
+    "description": "Deliberately vulnerable REST API for security testing practice"
+  },
+  "test_results": [
+    {
+      "id": "API-01",
+      "owasp_category": "API1:2023 Broken Object Level Authorization",
+      "test_name": "BOLA - Access Other User Objects",
+      "endpoint": "GET /api/v1/users/{id}/profile",
+      "method": "GET",
+      "test_request": {"url": "/api/v1/users/2/profile", "auth": "Bearer token for user_id=1"},
+      "response_status": 200,
+      "response_body": {"user_id": 2, "email": "victim@example.com", "ssn": "123-45-6789", "salary": 95000},
+      "severity": "Critical",
+      "finding": "Authenticated as user_id=1, successfully retrieved full profile for user_id=2 including PII (SSN, salary). No object-level authorization check performed. Any authenticated user can enumerate all user profiles.",
+      "remediation": "Implement object-level authorization checks. Verify that the authenticated user has permission to access the requested resource ID. Use indirect object references (UUIDs) instead of sequential integers to prevent enumeration."
+    },
+    {
+      "id": "API-02",
+      "owasp_category": "API2:2023 Broken Authentication",
+      "test_name": "JWT Algorithm Confusion (none algorithm)",
+      "endpoint": "POST /api/v1/auth/verify",
+      "method": "POST",
+      "test_request": {"headers": {"Authorization": "Bearer eyJhbGciOiJub25lIn0.eyJ1c2VyX2lkIjoxLCJyb2xlIjoiYWRtaW4ifQ."}},
+      "response_status": 200,
+      "response_body": {"authenticated": true, "user_id": 1, "role": "admin", "message": "Token verified"},
+      "severity": "Critical",
+      "finding": "API accepted a JWT with algorithm set to 'none' (no signature). Forged admin token with self-assigned role='admin' was accepted as valid. This allows complete authentication bypass and privilege escalation to admin for any user.",
+      "remediation": "Explicitly whitelist allowed JWT algorithms (RS256 or HS256). Reject tokens with alg=none. Validate the algorithm in the token header matches the server's configured algorithm before processing claims."
+    },
+    {
+      "id": "API-03",
+      "owasp_category": "API3:2023 Broken Object Property Level Authorization",
+      "test_name": "Mass Assignment - Privilege Escalation via Registration",
+      "endpoint": "POST /api/v1/users/register",
+      "method": "POST",
+      "test_request": {"body": {"username": "attacker", "password": "test123", "email": "attacker@evil.com", "role": "admin", "is_verified": true}},
+      "response_status": 201,
+      "response_body": {"user_id": 847, "username": "attacker", "role": "admin", "is_verified": true},
+      "severity": "Critical",
+      "finding": "The registration endpoint accepts all body parameters without filtering. Sending role='admin' and is_verified=true in the registration request creates an admin account, bypassing the normal admin approval process.",
+      "remediation": "Implement an allowlist of properties that users are permitted to set. Explicitly block sensitive properties (role, is_admin, is_verified) from user-supplied input. Use DTOs to control what data is bound from request bodies."
+    },
+    {
+      "id": "API-04",
+      "owasp_category": "API4:2023 Unrestricted Resource Consumption",
+      "test_name": "Rate Limiting - No Throttling on Login Endpoint",
+      "endpoint": "POST /api/v1/auth/login",
+      "method": "POST",
+      "test_request": {"description": "500 login attempts in 60 seconds from same IP"},
+      "response_status": 200,
+      "response_body": {"attempts_made": 500, "blocked": false, "status_429_received": false, "time_seconds": 58},
+      "severity": "High",
+      "finding": "No rate limiting on the login endpoint. 500 requests in 58 seconds all received normal 200/401 responses with no throttling, CAPTCHA, or 429 Too Many Requests. Enables automated credential stuffing and brute force attacks.",
+      "remediation": "Implement rate limiting on all authentication endpoints. Enforce exponential backoff after 5 failed attempts. Return 429 Too Many Requests with Retry-After header. Add CAPTCHA for repeated failures. Consider IP-based and account-based rate limits independently."
+    },
+    {
+      "id": "API-05",
+      "owasp_category": "API5:2023 Broken Function Level Authorization",
+      "test_name": "BFLA - Standard User Accessing Admin Functions",
+      "endpoint": "DELETE /api/v1/admin/users/{id}",
+      "method": "DELETE",
+      "test_request": {"url": "/api/v1/admin/users/5", "auth": "Bearer token for standard user role"},
+      "response_status": 200,
+      "response_body": {"message": "User 5 deleted successfully"},
+      "severity": "Critical",
+      "finding": "Admin-only endpoint accessible with standard user token. The /api/v1/admin/ path prefix was not enforced at the function level -- only route visibility was restricted in the UI, not the API layer. Standard user was able to delete another user account.",
+      "remediation": "Implement function-level authorization middleware that checks user role against required role for each endpoint. Do not rely on UI-level hiding of admin functions. Apply authorization checks server-side on every request regardless of client state."
+    },
+    {
+      "id": "API-06",
+      "owasp_category": "API6:2023 Unrestricted Access to Sensitive Business Flows",
+      "test_name": "Checkout Flow Bypass - Negative Price Manipulation",
+      "endpoint": "POST /api/v1/cart/checkout",
+      "method": "POST",
+      "test_request": {"body": {"items": [{"product_id": 101, "quantity": -5, "unit_price": 49.99}]}},
+      "response_status": 200,
+      "response_body": {"order_id": "ORD-28491", "total": -249.95, "credit_applied": 249.95},
+      "severity": "High",
+      "finding": "Checkout API accepted negative quantity values. Submitting quantity=-5 resulted in a negative total, which was applied as a credit to the account. Input validation does not check for logical constraints on business data.",
+      "remediation": "Validate all business logic constraints server-side. Quantity must be positive integer > 0. Price and total fields should never go negative. Implement server-side recalculation of totals from trusted product catalog -- never trust client-supplied prices."
+    },
+    {
+      "id": "API-07",
+      "owasp_category": "API7:2023 Server Side Request Forgery",
+      "test_name": "SSRF via Webhook URL Parameter",
+      "endpoint": "POST /api/v1/integrations/webhook",
+      "method": "POST",
+      "test_request": {"body": {"name": "test", "url": "http://169.254.169.254/latest/meta-data/iam/security-credentials/"}},
+      "response_status": 200,
+      "response_body": {"webhook_id": "wh_449", "test_result": "200 OK", "response_preview": "ec2-default-role\nAccessKeyId: ASIA..."},
+      "severity": "Critical",
+      "finding": "Webhook URL parameter is fetched server-side without validation. Supplied AWS metadata service URL (http://169.254.169.254) was fetched by the API server, returning EC2 instance credentials in the response preview. Full AWS credential compromise achieved.",
+      "remediation": "Implement SSRF prevention: validate webhook URLs against an allowlist of approved domains. Block requests to private IP ranges (10.x, 172.16.x, 192.168.x, 169.254.x). Use a DNS rebinding-resistant HTTP client. Disable response body preview for webhook testing."
+    },
+    {
+      "id": "API-08",
+      "owasp_category": "API8:2023 Security Misconfiguration",
+      "test_name": "Exposed Swagger / OpenAPI Documentation",
+      "endpoint": "GET /api/docs",
+      "method": "GET",
+      "test_request": {"url": "/api/docs", "auth": "none"},
+      "response_status": 200,
+      "response_body": {"docs_accessible": true, "auth_required": false, "endpoints_exposed": 47, "includes_admin_endpoints": true, "includes_test_endpoints": true},
+      "severity": "Medium",
+      "finding": "Full API documentation (Swagger UI) is publicly accessible without authentication. The docs expose all 47 endpoints including admin and internal test endpoints. This provides attackers with a complete attack surface map including parameter names, data types, and example values.",
+      "remediation": "Restrict API documentation access to authenticated internal users. Remove documentation from production deployments or add authentication middleware. Remove test/debug endpoints from production. Ensure documentation does not include real example values containing internal structure."
+    },
+    {
+      "id": "API-09",
+      "owasp_category": "API9:2023 Improper Inventory Management",
+      "test_name": "Unauthenticated Access to Legacy v1 API",
+      "endpoint": "GET /api/v1/users (legacy)",
+      "method": "GET",
+      "test_request": {"url": "/v1/users", "auth": "none", "note": "Current API is /api/v2 -- v1 was supposed to be decommissioned"},
+      "response_status": 200,
+      "response_body": {"users": [{"id": 1, "email": "admin@acme.com", "password_hash": "$2b$12$..."}], "total": 847},
+      "severity": "Critical",
+      "finding": "Legacy v1 API endpoint still active and unauthenticated. The /v1/ path was supposed to be decommissioned when v2 launched but was never removed. v1 lacks all security controls added to v2 including authentication, rate limiting, and output filtering. Returned password hashes in the response.",
+      "remediation": "Immediately disable all v1 API endpoints. Maintain an API inventory with explicit versioning policy and decommission dates. Implement automated scanning of all route registrations to detect undocumented or legacy endpoints. Use API gateway to enforce version lifecycle."
+    },
+    {
+      "id": "API-10",
+      "owasp_category": "API10:2023 Unsafe Consumption of APIs",
+      "test_name": "Third-Party API Response Injection",
+      "endpoint": "POST /api/v1/profile/avatar (uses 3rd party image API)",
+      "method": "POST",
+      "test_request": {"body": {"avatar_url": "https://attacker.com/malicious_response_api"}},
+      "response_status": 500,
+      "response_body": {"error": "TypeError: Cannot read property 'width' of undefined", "stack_trace": "at ImageProcessor.resize (image.js:47)..."},
+      "severity": "High",
+      "finding": "The avatar processing endpoint fetches from external URLs and passes the response directly to an internal image processor without validation. A crafted malicious response from a controlled external API caused an uncaught exception that leaked a full stack trace including internal file paths and library versions.",
+      "remediation": "Validate and sanitize all data received from third-party APIs before processing. Never expose stack traces in production error responses. Implement a circuit breaker pattern for third-party API calls. Log errors server-side and return generic error messages to clients."
+    }
+  ]
+}
